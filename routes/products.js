@@ -84,9 +84,19 @@ router.post(
   async (req, res) => {
     try {
       const { name, description, category, price, stock } = req.body;
-      if (!name || !category || price === undefined) {
+      if (!name || !category || price === undefined || price === '') {
         return res.status(400).json({ error: 'Name, category, and price are required' });
       }
+
+      const parsedPrice = Number(price);
+      const parsedStock = stock !== undefined && stock !== '' ? Number(stock) : 10;
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return res.status(400).json({ error: 'Price must be a valid non-negative number' });
+      }
+      if (!Number.isInteger(parsedStock) || parsedStock < 0) {
+        return res.status(400).json({ error: 'Stock must be a valid non-negative integer' });
+      }
+
       if (!req.file) {
         return res.status(400).json({ error: 'Product image file is required' });
       }
@@ -102,8 +112,8 @@ router.post(
           name.trim(),
           description ? description.trim() : '',
           category.trim(),
-          Number(price),
-          stock ? Number(stock) : 10,
+          parsedPrice,
+          parsedStock,
           uploadResult.secure_url,
         ]
       );
@@ -132,13 +142,22 @@ router.put(
         return res.status(403).json({ error: 'Forbidden: You can only edit your own products' });
       }
 
+      const { name, description, category, price, stock } = req.body;
+      const parsedPrice = price !== undefined && price !== '' ? Number(price) : Number(product.price);
+      const parsedStock = stock !== undefined && stock !== '' ? Number(stock) : Number(product.stock);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return res.status(400).json({ error: 'Price must be a valid non-negative number' });
+      }
+      if (!Number.isInteger(parsedStock) || parsedStock < 0) {
+        return res.status(400).json({ error: 'Stock must be a valid non-negative integer' });
+      }
+
       let imageUrl = product.image_url;
       if (req.file) {
         const uploadResult = await uploadToCloudinary(req.file.buffer);
         imageUrl = uploadResult.secure_url;
       }
 
-      const { name, description, category, price, stock } = req.body;
       const updated = await pool.query(
         `UPDATE products
          SET name = $1, description = $2, category = $3, price = $4, stock = $5, image_url = $6
@@ -148,8 +167,8 @@ router.put(
           name ? name.trim() : product.name,
           description !== undefined ? description.trim() : product.description,
           category ? category.trim() : product.category,
-          price !== undefined && price !== '' ? Number(price) : product.price,
-          stock !== undefined && stock !== '' ? Number(stock) : product.stock,
+          parsedPrice,
+          parsedStock,
           imageUrl,
           req.params.id,
         ]
