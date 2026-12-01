@@ -81,7 +81,12 @@ router.post('/verify-payment', authenticate, async (req, res) => {
     .update(`${razorpay_order_id}|${razorpay_payment_id}`)
     .digest('hex');
 
-  if (expectedSignature !== razorpay_signature) {
+  const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+  const receivedBuf = Buffer.from(String(razorpay_signature), 'utf8');
+  if (
+    expectedBuf.length !== receivedBuf.length ||
+    !crypto.timingSafeEqual(expectedBuf, receivedBuf)
+  ) {
     return res.status(400).json({ error: 'Payment signature verification failed' });
   }
 
@@ -144,6 +149,9 @@ router.post('/verify-payment', authenticate, async (req, res) => {
     res.status(201).json({ message: 'Order verified and placed successfully', order });
   } catch (err) {
     await client.query('ROLLBACK');
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Order for this payment has already been placed' });
+    }
     res.status(err.status || 500).json({ error: err.message });
   } finally {
     client.release();
