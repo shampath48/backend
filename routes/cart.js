@@ -8,7 +8,7 @@ const router = express.Router();
 router.get('/', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT c.id AS cart_item_id, c.quantity, p.id AS product_id, p.name, p.price, p.image_url, p.category
+      `SELECT c.id AS cart_item_id, c.quantity, p.id AS product_id, p.name, p.price, p.stock, p.image_url, p.category
        FROM cart_items c
        JOIN products p ON c.product_id = p.id
        WHERE c.user_id = $1
@@ -30,8 +30,29 @@ router.get('/', authenticate, async (req, res) => {
 router.post('/', authenticate, async (req, res) => {
   try {
     const { productId, quantity = 1 } = req.body;
-    if (!productId || quantity < 1) {
+    const qty = Number(quantity);
+    if (!productId || !Number.isInteger(qty) || qty < 1) {
       return res.status(400).json({ error: 'Valid productId and quantity are required' });
+    }
+
+    const prodRes = await pool.query('SELECT id, name, stock FROM products WHERE id = $1', [productId]);
+    if (prodRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    const product = prodRes.rows[0];
+
+    const existingCart = await pool.query(
+      'SELECT quantity FROM cart_items WHERE user_id = $1 AND product_id = $2',
+      [req.user.id, productId]
+    );
+    const currentQty = existingCart.rows.length > 0 ? existingCart.rows[0].quantity : 0;
+
+    if (currentQty + qty > product.stock) {
+      return res.status(400).json({
+        error: product.stock === 0
+          ? `${product.name} is out of stock`
+          : `Only ${product.stock} unit(s) of ${product.name} available`,
+      });
     }
 
     await pool.query(
@@ -39,7 +60,7 @@ router.post('/', authenticate, async (req, res) => {
        VALUES ($1, $2, $3)
        ON CONFLICT (user_id, product_id)
        DO UPDATE SET quantity = cart_items.quantity + EXCLUDED.quantity`,
-      [req.user.id, productId, Number(quantity)]
+      [req.user.id, productId, qty]
     );
 
     res.status(201).json({ message: 'Added to cart' });
@@ -53,6 +74,9 @@ router.put('/:productId', authenticate, async (req, res) => {
   try {
     const { quantity } = req.body;
     const qty = Number(quantity);
+    if (!Number.isInteger(qty)) {
+      return res.status(400).json({ error: 'Quantity must be an integer' });
+    }
 
     if (qty <= 0) {
       await pool.query('DELETE FROM cart_items WHERE user_id = $1 AND product_id = $2', [
@@ -60,6 +84,16 @@ router.put('/:productId', authenticate, async (req, res) => {
         req.params.productId,
       ]);
       return res.json({ message: 'Item removed from cart' });
+    }
+
+    const prodRes = await pool.query('SELECT name, stock FROM products WHERE id = $1', [req.params.productId]);
+    if (prodRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
+    if (qty > prodRes.rows[0].stock) {
+      return res.status(400).json({
+        error: `Only ${prodRes.rows[0].stock} unit(s) of ${prodRes.rows[0].name} available`,
+      });
     }
 
     const result = await pool.query(
