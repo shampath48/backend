@@ -79,7 +79,6 @@ Copy `.env.example` to `backend/.env` and fill in your credentials (never commit
 ---
 
 ## Screenshots
-*(Add 2–3 screenshots of your live application before submitting:)*
 - Storefront & Filters (`index.html`)
   <img width="1900" height="960" alt="image" src="https://github.com/user-attachments/assets/00061f34-b606-4a4c-ba3f-3c8b9460708a" />
 - Role Dashboard — Admin / Sales Person (`dashboard.html`)
