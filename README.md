@@ -14,7 +14,8 @@ A full-stack role-based e-commerce web application built with **Node.js**, **Exp
 
 ## Live URLs
 - **Backend (Render):** `https://shopsphere-backend-17lm.onrender.com`
-- **Frontend (Vercel):** `https://your-frontend.vercel.app` *(replace with your Vercel URL)*
+- **Frontend (Vercel):** `https://frontend-shampath48.vercel.app/`
+- **Frontend (Github):** `https://github.com/shampath48/frontend`
 
 ---
 
