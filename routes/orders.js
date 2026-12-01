@@ -6,16 +6,23 @@ const { authenticate, authorizeRoles } = require('../middleware/auth');
 
 const router = express.Router();
 
-const razorpay = new Razorpay({
-  key_id: process.env.RAZORPAY_KEY_ID,
-  key_secret: process.env.RAZORPAY_KEY_SECRET,
-});
+function getRazorpayClient() {
+  if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
+    const err = new Error('Razorpay credentials are not configured on the server');
+    err.status = 500;
+    throw err;
+  }
+  return new Razorpay({
+    key_id: process.env.RAZORPAY_KEY_ID,
+    key_secret: process.env.RAZORPAY_KEY_SECRET,
+  });
+}
 
 // 1. Create Razorpay Order from backend cart totals
 router.post('/create-razorpay-order', authenticate, async (req, res) => {
   try {
     const cartRes = await pool.query(
-      `SELECT c.quantity, p.price
+      `SELECT c.quantity, p.name, p.price, p.stock
        FROM cart_items c
        JOIN products p ON c.product_id = p.id
        WHERE c.user_id = $1`,
@@ -26,11 +33,20 @@ router.post('/create-razorpay-order', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Your cart is empty' });
     }
 
+    for (const item of cartRes.rows) {
+      if (item.quantity > item.stock) {
+        return res.status(400).json({
+          error: `Insufficient stock for ${item.name} (${item.stock} available)`,
+        });
+      }
+    }
+
     const totalAmount = cartRes.rows.reduce(
       (sum, item) => sum + Number(item.price) * item.quantity,
       0
     );
 
+    const razorpay = getRazorpayClient();
     const rzpOrder = await razorpay.orders.create({
       amount: Math.round(totalAmount * 100), // paise
       currency: 'INR',
@@ -44,16 +60,20 @@ router.post('/create-razorpay-order', authenticate, async (req, res) => {
       keyId: process.env.RAZORPAY_KEY_ID,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
-// 2. Verify Razorpay Signature & Create Order + Clear Cart
+// 2. Verify Razorpay Signature & Create Order + Decrement Stock + Clear Cart
 router.post('/verify-payment', authenticate, async (req, res) => {
   const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
   if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
     return res.status(400).json({ error: 'Missing payment verification fields' });
+  }
+
+  if (!process.env.RAZORPAY_KEY_SECRET) {
+    return res.status(500).json({ error: 'Razorpay credentials are not configured on the server' });
   }
 
   const expectedSignature = crypto
@@ -70,15 +90,26 @@ router.post('/verify-payment', authenticate, async (req, res) => {
     await client.query('BEGIN');
 
     const cartRes = await client.query(
-      `SELECT c.product_id, c.quantity, p.name, p.price, p.seller_id
+      `SELECT c.product_id, c.quantity, p.name, p.price, p.stock, p.seller_id
        FROM cart_items c
        JOIN products p ON c.product_id = p.id
-       WHERE c.user_id = $1`,
+       WHERE c.user_id = $1
+       FOR UPDATE OF p`,
       [req.user.id]
     );
 
     if (cartRes.rows.length === 0) {
-      throw new Error('Cart is empty');
+      const err = new Error('Cart is empty');
+      err.status = 400;
+      throw err;
+    }
+
+    for (const item of cartRes.rows) {
+      if (item.quantity > item.stock) {
+        const err = new Error(`Insufficient stock for ${item.name} (${item.stock} available)`);
+        err.status = 400;
+        throw err;
+      }
     }
 
     const totalAmount = cartRes.rows.reduce(
@@ -100,6 +131,11 @@ router.post('/verify-payment', authenticate, async (req, res) => {
          VALUES ($1, $2, $3, $4, $5, $6)`,
         [order.id, item.product_id, item.seller_id, item.name, item.quantity, item.price]
       );
+
+      await client.query(
+        `UPDATE products SET stock = stock - $1 WHERE id = $2`,
+        [item.quantity, item.product_id]
+      );
     }
 
     await client.query('DELETE FROM cart_items WHERE user_id = $1', [req.user.id]);
@@ -108,7 +144,7 @@ router.post('/verify-payment', authenticate, async (req, res) => {
     res.status(201).json({ message: 'Order verified and placed successfully', order });
   } catch (err) {
     await client.query('ROLLBACK');
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   } finally {
     client.release();
   }
@@ -119,13 +155,18 @@ router.get('/my', authenticate, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT o.*,
-              json_agg(json_build_object(
-                'product_name', oi.product_name,
-                'quantity', oi.quantity,
-                'price', oi.price_at_purchase
-              )) AS items
+              COALESCE(
+                json_agg(
+                  json_build_object(
+                    'product_name', oi.product_name,
+                    'quantity', oi.quantity,
+                    'price', oi.price_at_purchase
+                  )
+                ) FILTER (WHERE oi.id IS NOT NULL),
+                '[]'
+              ) AS items
        FROM orders o
-       JOIN order_items oi ON o.id = oi.order_id
+       LEFT JOIN order_items oi ON o.id = oi.order_id
        WHERE o.user_id = $1
        GROUP BY o.id
        ORDER BY o.created_at DESC`,
@@ -160,9 +201,21 @@ router.get('/sales', authenticate, authorizeRoles('sales_person', 'admin'), asyn
 router.get('/admin/all', authenticate, authorizeRoles('admin'), async (req, res) => {
   try {
     const ordersRes = await pool.query(
-      `SELECT o.*, u.name AS buyer_name, u.email AS buyer_email
+      `SELECT o.*, u.name AS buyer_name, u.email AS buyer_email,
+              COALESCE(
+                json_agg(
+                  json_build_object(
+                    'product_name', oi.product_name,
+                    'quantity', oi.quantity,
+                    'price', oi.price_at_purchase
+                  )
+                ) FILTER (WHERE oi.id IS NOT NULL),
+                '[]'
+              ) AS items
        FROM orders o
        LEFT JOIN users u ON o.user_id = u.id
+       LEFT JOIN order_items oi ON o.id = oi.order_id
+       GROUP BY o.id, u.name, u.email
        ORDER BY o.created_at DESC`
     );
 
