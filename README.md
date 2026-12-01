@@ -81,8 +81,13 @@ Copy `.env.example` to `backend/.env` and fill in your credentials (never commit
 ## Screenshots
 *(Add 2–3 screenshots of your live application before submitting:)*
 - Storefront & Filters (`index.html`)
+  <img width="1900" height="960" alt="image" src="https://github.com/user-attachments/assets/00061f34-b606-4a4c-ba3f-3c8b9460708a" />
 - Role Dashboard — Admin / Sales Person (`dashboard.html`)
+  <img width="1875" height="892" alt="image" src="https://github.com/user-attachments/assets/a3495d5d-5b2b-4aed-b6a3-483e5ed823a8" />
+
 - Cart & Razorpay Test Checkout (`cart.html`) / Order History (`orders.html`)
+  <img width="1892" height="887" alt="image" src="https://github.com/user-attachments/assets/6d5e53b6-67b9-484f-90e1-c4c32078a222" />
+
 
 ---
 
